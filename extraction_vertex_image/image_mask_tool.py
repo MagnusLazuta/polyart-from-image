@@ -4,10 +4,14 @@ Ferramenta de criação de múltiplas máscaras por seleção de polígonos
 Com sistema de triangulação Delaunay
 """
 
-import cv2
-import numpy as np
+import argparse
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+import cv2
+import numpy as np
 from scipy.spatial import Delaunay
 from typing import List, Tuple, Dict
 from export_geometry import export_triangulation_data
@@ -192,8 +196,11 @@ class TriangulationManager:
                 tri_mask.triangles = np.array([])
 
 class ImageMaskTool:
-    def __init__(self, image_path):
-        self.original = cv2.imread(image_path)
+    FRAME_INTERVAL = 1.0  # segundos por frame durante a reprodução
+
+    def __init__(self, image_path, autosave=False):
+        self.image_path = Path(image_path)
+        self.original = cv2.imread(str(self.image_path))
         if self.original is None:
             raise ValueError(f"Não foi possível carregar a imagem: {image_path}")
         
@@ -202,7 +209,10 @@ class ImageMaskTool:
         self.mask_colors = []  # Cores para cada máscara
         self.current_points = []  # Pontos da máscara atual
         self.mouse_pos = (0, 0)  # Posição atual do mouse
-        self.mode = 'view'  # 'view', 'edit', ou 'triangulation'
+        self.mode = 'view'
+        self.mode_before_frames = 'view'
+        self.frame_index = 0
+        self.next_frame_at = None
         self.triangulation_manager = None  # Gerenciador de triangulação
         self.show_wireframe = True  # Modo de visualização dos triângulos
         self.triangulation_opacity = 0.5  # Opacidade do overlay
@@ -212,6 +222,8 @@ class ImageMaskTool:
         self.snap_distance = 8  # Distância em pixels para "snap" em vértices existentes
         self.nearest_vertex = None  # Vértice mais próximo do cursor (para highlight)
         self.window_name = 'Image Mask Tool - Multiple Masks'
+        self.autosave = autosave
+        self.autosave_path = self.image_path.with_name(f"{self.image_path.name}.mascaras.npz")
         
         # Cores predefinidas para visualização das máscaras
         self.available_colors = [
@@ -226,6 +238,55 @@ class ImageMaskTool:
             (128, 0, 255),  # Rosa
             (0, 128, 255),  # Laranja
         ]
+        if self.autosave and self.autosave_path.exists():
+            self.load_autosaved_masks()
+
+    def load_autosaved_masks(self):
+        """Recupera as máscaras binárias e seus vértices de edição."""
+        with np.load(self.autosave_path, allow_pickle=False) as saved:
+            masks = saved["masks"]
+            if masks.ndim != 3 or masks.shape[1:] != self.original.shape[:2] or masks.dtype != np.uint8:
+                raise ValueError(f"Máscaras incompatíveis com a imagem: {self.autosave_path}")
+            points = []
+            for index in range(len(masks)):
+                vertices = saved[f"points_{index}"]
+                if vertices.ndim != 2 or vertices.shape[1] != 2 or vertices.dtype != np.int32:
+                    raise ValueError(f"Vértices inválidos: {self.autosave_path}")
+                points.append([tuple(point) for point in vertices.tolist()])
+
+        self.masks = list(masks)
+        self.mask_original_points = points
+        self.mask_colors = [
+            self.available_colors[index % len(self.available_colors)]
+            for index in range(len(masks))
+        ]
+        self.update_display()
+        print(f"✓ {len(masks)} máscaras recuperadas de: {self.autosave_path}")
+
+    def masks_changed(self):
+        """Invalida a triangulação e, se habilitado, salva o estado atual."""
+        self.triangulation_manager = None
+        self.update_nearest_vertex()
+        if not self.autosave:
+            return
+
+        masks = (
+            np.stack(self.masks)
+            if self.masks
+            else np.empty((0, *self.original.shape[:2]), dtype=np.uint8)
+        )
+        points = {
+            f"points_{index}": np.asarray(vertices, dtype=np.int32).reshape(-1, 2)
+            for index, vertices in enumerate(self.mask_original_points)
+        }
+        try:
+            with TemporaryDirectory(dir=self.autosave_path.parent) as temp_dir:
+                temp_path = Path(temp_dir) / self.autosave_path.name
+                np.savez_compressed(temp_path, masks=masks, **points)
+                temp_path.replace(self.autosave_path)
+            print(f"✓ Máscaras salvas automaticamente: {self.autosave_path}")
+        except OSError as error:
+            print(f"⚠ Não foi possível salvar as máscaras automaticamente: {error}")
         
     def find_nearest_existing_vertex(self, pos):
         """
@@ -252,12 +313,12 @@ class ImageMaskTool:
         """Callback do mouse - atualiza posição e detecta vértices próximos"""
         if event == cv2.EVENT_MOUSEMOVE:
             self.mouse_pos = (x, y)
-            
-            # Atualiza vértice mais próximo se estamos em modo edição e [V] está ativo
-            if self.mode == 'edit' and self.show_all_points:
-                self.nearest_vertex = self.find_nearest_existing_vertex((x, y))
-            else:
-                self.nearest_vertex = None
+            self.update_nearest_vertex()
+
+    def update_nearest_vertex(self):
+        self.nearest_vertex = None
+        if self.mode == 'edit' and self.show_all_points:
+            self.nearest_vertex = self.find_nearest_existing_vertex(self.mouse_pos)
     
     def calculate_boundary_intersection_points(self, new_polygon_points, existing_mask):
         """
@@ -443,6 +504,7 @@ class ImageMaskTool:
                 print(f"\n✓ Máscara #{len(self.masks)} criada: {num_valid} pontos + {num_contour_added} de contorno = {num_total} total")
             else:
                 print(f"\n✓ Máscara #{len(self.masks)} criada com {num_valid} pontos")
+            self.masks_changed()
         else:
             print("\n⚠ Máscara vazia (área já coberta por outras máscaras)")
     
@@ -461,7 +523,7 @@ class ImageMaskTool:
         self.image = self.original.copy()
         
         # Se estiver no modo triangulação, renderiza triângulos
-        if self.mode == 'triangulation' and self.triangulation_manager:
+        if self.mode == 'triangulation':
             self.render_triangulation()
         else:
             # Renderiza máscaras normalmente
@@ -486,12 +548,6 @@ class ImageMaskTool:
                         cv2.circle(self.image, pt, 4, color, -1)
                         cv2.circle(self.image, pt, 5, (255, 255, 255), 1)
             
-            # Destaca vértice mais próximo quando em modo edição + [V] ativo
-            if self.mode == 'edit' and self.show_all_points and self.nearest_vertex is not None:
-                # Círculo amarelo pulsante ao redor do vértice próximo
-                cv2.circle(self.image, tuple(self.nearest_vertex), 8, (0, 255, 255), 2)
-                cv2.circle(self.image, tuple(self.nearest_vertex), 10, (0, 255, 255), 1)
-            
             # Desenha os pontos e linhas da seleção atual
             if len(self.current_points) > 0:
                 current_color = self.available_colors[len(self.masks) % len(self.available_colors)]
@@ -512,11 +568,22 @@ class ImageMaskTool:
                     cv2.circle(self.image, point, 5, current_color, -1)
                     cv2.circle(self.image, point, 6, (255, 255, 255), 1)
     
-    def render_triangulation(self):
-        """Renderiza a triangulação das máscaras com cor média por triângulo"""
-        overlay = self.original.copy()
+    def get_triangulation(self):
+        """Calcula a triangulação quando as máscaras mudam."""
+        if self.triangulation_manager is None:
+            manager = TriangulationManager(self.masks, self.mask_colors, self.mask_original_points)
+            if manager.extract_all_contours():
+                manager.detect_shared_points()
+                manager.triangulate_all()
+            self.triangulation_manager = manager
+        return self.triangulation_manager
+
+    def draw_triangulation(self, triangulated_masks, show_wireframe=False, show_vertices=False, *, overlay=None):
+        """Desenha triângulos com sua cor média sobre a imagem fornecida ou original."""
+        if overlay is None:
+            overlay = self.original.copy()
         
-        for tri_mask in self.triangulation_manager.triangulated_masks:
+        for tri_mask in triangulated_masks:
             if tri_mask.triangles is None or len(tri_mask.triangles) == 0:
                 continue
             
@@ -543,41 +610,84 @@ class ImageMaskTool:
                     # Fallback: cor da máscara
                     avg_color = self.mask_colors[tri_mask.mask_id]
                 
-                if self.show_wireframe:
-                    # Modo wireframe: triângulo com cor média + borda
-                    cv2.fillPoly(overlay, [pts], avg_color)
+                cv2.fillPoly(overlay, [pts], avg_color)
+                if show_wireframe:
                     cv2.polylines(overlay, [pts], True, (0, 0, 0), 1, cv2.LINE_AA)
-                else:
-                    # Modo filled: apenas cor média
-                    cv2.fillPoly(overlay, [pts], avg_color)
             
             # Desenha vértices se habilitado
-            if self.show_vertices:
+            if show_vertices:
                 for point in points:
                     pt = tuple(point.astype(int))
                     cv2.circle(overlay, pt, 3, (255, 255, 255), -1)
                     cv2.circle(overlay, pt, 4, (0, 0, 0), 1)
         
-        # Aplica overlay com transparência
-        self.image = cv2.addWeighted(self.original, 1 - self.triangulation_opacity, 
+        return overlay
+
+    def render_triangulation(self):
+        """Aplica ao desenho as opções de visualização da janela."""
+        overlay = self.draw_triangulation(
+            self.get_triangulation().triangulated_masks, self.show_wireframe, self.show_vertices
+        )
+        self.image = cv2.addWeighted(self.original, 1 - self.triangulation_opacity,
                                      overlay, self.triangulation_opacity, 0)
-        
-        # Aplica overlay com transparência
-        self.image = cv2.addWeighted(self.original, 1 - self.triangulation_opacity, 
-                                     overlay, self.triangulation_opacity, 0)
-    
-    def draw_cursor(self, display):
-        """Desenha cursor/crosshair na posição do mouse"""
-        if self.mode == 'edit':
-            x, y = self.mouse_pos
-            current_color = self.available_colors[len(self.masks) % len(self.available_colors)]
-            
-            # Desenha crosshair
-            size = 15
-            cv2.line(display, (x - size, y), (x + size, y), current_color, 1, cv2.LINE_AA)
-            cv2.line(display, (x, y - size), (x, y + size), current_color, 1, cv2.LINE_AA)
-            cv2.circle(display, (x, y), 8, current_color, 1, cv2.LINE_AA)
-            cv2.circle(display, (x, y), 2, current_color, -1)
+
+    def start_frames(self):
+        """Inicia a sequência de construção a partir da imagem original."""
+        if not self.masks:
+            print("\n⚠ Crie pelo menos uma máscara antes de abrir o modo FRAMES")
+            return
+
+        self.get_triangulation()
+        self.mode_before_frames = self.mode
+        self.mode = 'frames'
+        self.frame_index = 0
+        self.next_frame_at = None
+        self.image = self.original.copy()
+
+    def show_frame(self, index):
+        """Mostra as primeiras máscaras, reaproveitando o quadro ao avançar."""
+        index = max(0, min(index, len(self.masks)))
+        if index == self.frame_index:
+            return
+
+        if index < self.frame_index:
+            self.image = self.original.copy()
+            first_mask = 0
+        else:
+            first_mask = self.frame_index
+
+        frame_masks = (
+            mask for mask in self.get_triangulation().triangulated_masks
+            if first_mask <= mask.mask_id < index
+        )
+        self.draw_triangulation(frame_masks, overlay=self.image)
+        self.frame_index = index
+
+    def handle_frame_key(self, key):
+        if key == ord('b'):
+            self.next_frame_at = None
+            self.mode = self.mode_before_frames
+            self.update_display()
+        elif key in (ord('j'), ord('l')):
+            self.next_frame_at = None
+            step = -1 if key == ord('j') else 1
+            self.show_frame(self.frame_index + step)
+        elif key == ord(' '):
+            if self.next_frame_at is not None:
+                self.next_frame_at = None
+            else:
+                if self.frame_index == len(self.masks):
+                    self.show_frame(0)
+                self.next_frame_at = monotonic() + self.FRAME_INTERVAL
+        elif key == ord('i'):
+            self.next_frame_at = None
+            self.save_polyart()
+        elif self.next_frame_at is not None and monotonic() >= self.next_frame_at:
+            self.show_frame(self.frame_index + 1)
+            if self.frame_index == len(self.masks):
+                self.next_frame_at = None
+            else:
+                self.next_frame_at = monotonic() + self.FRAME_INTERVAL
     
     def run(self):
         """Executa o loop principal da aplicação"""
@@ -591,17 +701,24 @@ class ImageMaskTool:
         print("  [e] - Modo EDIÇÃO (permite adicionar pontos)")
         print("  [q] - Modo VISUALIZAÇÃO (navegar pela imagem)")
         print("  [t] - Modo TRIANGULAÇÃO (visualizar triangulação das máscaras)")
+        print("  [m] - Modo FRAMES (acompanhar a construção Low Poly)")
         print("\nControles de Edição:")
         print("  [p] - Adicionar ponto na posição do cursor")
         print("  [z] ou [Backspace] - Remover último ponto adicionado")
         print("  [f] - Finalizar e fechar polígono (criar máscara)")
         print("  [ENTER] - Finalizar e fechar polígono (criar máscara)")
+        print("  [h] ou [v] - Mostrar/ocultar vértices das máscaras finalizadas")
         print("\nControles Gerais:")
         print("  [u] - Desfazer (remover última máscara)")
         print("  [c] - Limpar todas as máscaras")
         print("  [r] - Resetar pontos da seleção atual")
         print("  [v] - Mostrar/ocultar todos os pontos das máscaras")
-        print("  [s] - Salvar máscaras")
+        print("  [s] - Salvar máscaras em PNG fora do modo triangulação")
+        print("  [i] - Salvar imagem Low Poly em PNG")
+        if self.autosave:
+            print(f"  Salvamento automático ativo: {self.autosave_path}")
+        else:
+            print("  Inicie com --autosave para salvar automaticamente as máscaras")
         print("  [ESC] - Sair")
         print("\nControles de Triangulação:")
         print("  [b] - Voltar para modo de máscaras")
@@ -609,6 +726,12 @@ class ImageMaskTool:
         print("  [+] - Aumentar opacidade")
         print("  [-] - Diminuir opacidade")
         print("  [h] - Mostrar/ocultar vértices")
+        print("  [s] - Exportar geometria para OpenGL")
+        print("\nControles de Frames:")
+        print("  [j] / [l] - Frame anterior / próximo")
+        print("  [ESPAÇO] - Reproduzir / pausar")
+        print("  [i] - Salvar o frame atual em PNG ou a sequência completa em MP4")
+        print("  [b] - Voltar ao modo anterior")
         print("\nDica: Máscaras não se sobrepõem. Cada nova máscara")
         print("      complementa as anteriores (áreas já mascaradas são excluídas)")
         print("=" * 70)
@@ -617,11 +740,16 @@ class ImageMaskTool:
             # Adiciona informações na imagem
             display = self.image.copy()
             
-            # Desenha cursor se estiver no modo edição
-            self.draw_cursor(display)
+            # O ponteiro do sistema não é ampliado junto com a imagem.
+            # Destaca só o vértice que será reutilizado ao pressionar [p].
+            if self.mode == 'edit' and self.nearest_vertex is not None:
+                cv2.circle(display, self.nearest_vertex, 5, (0, 255, 255), 1)
             
             # Informações do status
-            if self.mode == 'triangulation':
+            if self.mode == 'frames':
+                playback = "Reproduzindo" if self.next_frame_at is not None else "Pausado"
+                info_text = f"Frame {self.frame_index}/{len(self.masks)} | {playback}"
+            elif self.mode == 'triangulation':
                 mode_text = "TRIANGULACAO"
                 info_text = f"Modo: {mode_text} | Mascaras: {len(self.masks)}"
             elif self.mode == 'edit':
@@ -640,21 +768,18 @@ class ImageMaskTool:
             
             if key == 27:  # ESC
                 break
+            if self.mode == 'frames':
+                self.handle_frame_key(key)
+                continue
+
+            if key == ord('m'):
+                self.start_frames()
             elif key == ord('t'):
                 # Modo triangulação
                 if len(self.masks) > 0:
                     self.mode = 'triangulation'
                     print(f"\n→ Modo: TRIANGULAÇÃO (processando...)")
-                    self.triangulation_manager = TriangulationManager(
-                        self.masks, 
-                        self.mask_colors,
-                        self.mask_original_points
-                    )
-                    
-                    # Executa pipeline de triangulação
-                    if self.triangulation_manager.extract_all_contours():
-                        self.triangulation_manager.detect_shared_points()
-                        self.triangulation_manager.triangulate_all()
+                    if self.get_triangulation().triangulated_masks:
                         self.update_display()
                         print(f"  ✓ Triangulação concluída! Use [b] para voltar, [w] para wireframe")
                     else:
@@ -666,6 +791,7 @@ class ImageMaskTool:
                 # Modo edição
                 if self.mode != 'triangulation':
                     self.mode = 'edit'
+                    self.update_nearest_vertex()
                     print(f"\n→ Modo: EDIÇÃO (use [p] para adicionar pontos, [q] para voltar)")
             elif key == ord('q'):
                 # Modo visualização
@@ -743,14 +869,17 @@ class ImageMaskTool:
                     if self.mask_original_points:
                         self.mask_original_points.pop()
                     print(f"\n→ Última máscara removida. Total: {len(self.masks)}")
+                    self.masks_changed()
                     self.update_display()
                 else:
                     print("\n⚠ Nenhuma máscara para remover")
             elif key == ord('c'):
                 # Limpar todas as máscaras
-                self.masks = []
-                self.mask_colors = []
-                self.mask_original_points = []
+                if self.masks:
+                    self.masks.clear()
+                    self.mask_colors.clear()
+                    self.mask_original_points.clear()
+                    self.masks_changed()
                 self.current_points = []
                 self.update_display()
                 print("\n→ Todas as máscaras removidas")
@@ -759,13 +888,16 @@ class ImageMaskTool:
                 self.current_points = []
                 self.update_display()
                 print("\n→ Pontos da seleção atual resetados")
-            elif key == ord('v'):
+            elif key == ord('v') or (key == ord('h') and self.mode == 'edit'):
                 # Toggle visualização de todos os pontos
                 self.show_all_points = not self.show_all_points
+                self.update_nearest_vertex()
                 status = "VISÍVEIS" if self.show_all_points else "OCULTOS"
                 total_points = sum(len(pts) for pts in self.mask_original_points)
                 self.update_display()
                 print(f"\n→ Pontos das máscaras: {status} ({total_points} pontos total)")
+            elif key == ord('i'):
+                self.save_polyart()
             elif key == ord('s'):
                 if self.mode == 'triangulation':
                     # Exporta geometria da triangulação
@@ -775,10 +907,86 @@ class ImageMaskTool:
                     self.save_masks()
         
         cv2.destroyAllWindows()
+
+    def save_polyart(self):
+        """Salva a arte poligonal em PNG ou, no modo Frames, em vídeo."""
+        saving_frame = self.mode == 'frames'
+        if saving_frame:
+            name_suffix = f"frame_{self.frame_index:03d}"
+        else:
+            triangulated_masks = self.get_triangulation().triangulated_masks
+            if not any(mask.triangles is not None and mask.triangles.size for mask in triangulated_masks):
+                print("\n⚠ Crie pelo menos uma máscara que possa ser triangulada para salvar a imagem Low Poly")
+                return
+            name_suffix = "polyart"
+
+        default_path = self.image_path.with_name(f"{self.image_path.stem}_{name_suffix}.png")
+        formats = "PNG do quadro ou MP4 da sequência" if saving_frame else "PNG"
+        try:
+            output = input(f"Caminho de saída ({formats}) [Enter: {default_path}]: ").strip()
+        except EOFError:
+            print("\n⚠ Nenhum caminho informado no terminal")
+            return
+        output_path = Path(output).expanduser() if output else default_path
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".png")
+        saving_video = saving_frame and output_path.suffix.lower() == ".mp4"
+        if not saving_video and output_path.suffix.lower() != ".png":
+            extensions = ".png ou .mp4" if saving_frame else ".png"
+            print(f"\n⚠ Informe um arquivo com extensão {extensions}")
+            return
+
+        try:
+            if output_path.resolve() == self.image_path.resolve():
+                print("\n⚠ Escolha um caminho diferente da imagem original")
+                return
+            if saving_video:
+                self.save_frames_video(output_path)
+            else:
+                image = self.image if saving_frame else self.draw_triangulation(triangulated_masks)
+                if not cv2.imwrite(str(output_path), image):
+                    raise OSError(f"Não foi possível gravar {output_path}")
+        except (OSError, cv2.error) as error:
+            print(f"\n⚠ Erro ao salvar {output_path}: {error}")
+        else:
+            print(f"\n✓ Arquivo salvo: {output_path}")
+
+    def save_frames_video(self, output_path):
+        """Grava do quadro original ao último, sem alterar o quadro da janela."""
+        fps = 24
+        frames_per_step = round(fps * self.FRAME_INTERVAL)
+        image = self.original.copy()
+        height, width = image.shape[:2]
+        # O codificador pode descartar a última linha/coluna de dimensões ímpares.
+        pad_bottom, pad_right = height % 2, width % 2
+        video_size = (width + pad_right, height + pad_bottom)
+        masks_by_id = {mask.mask_id: mask for mask in self.get_triangulation().triangulated_masks}
+
+        with TemporaryDirectory(dir=output_path.parent) as temp_dir:
+            temp_path = Path(temp_dir) / "frames.mp4"
+            writer = cv2.VideoWriter(str(temp_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, video_size)
+            try:
+                if not writer.isOpened():
+                    raise OSError("O OpenCV não conseguiu abrir o codificador MP4")
+
+                for frame_index in range(len(self.masks) + 1):
+                    mask = masks_by_id.get(frame_index - 1)
+                    if mask is not None:
+                        self.draw_triangulation([mask], overlay=image)
+
+                    video_frame = cv2.copyMakeBorder(
+                        image, 0, pad_bottom, 0, pad_right, cv2.BORDER_REPLICATE
+                    )
+                    for _ in range(frames_per_step):
+                        writer.write(video_frame)
+            finally:
+                writer.release()
+            temp_path.replace(output_path)
     
     def export_triangulation(self):
         """Exporta geometria, topologia e cores da triangulação"""
-        if not self.triangulation_manager:
+        manager = self.get_triangulation()
+        if not manager.triangulated_masks:
             print("\n⚠ Nenhuma triangulação disponível")
             return
         
@@ -792,7 +1000,7 @@ class ImageMaskTool:
             return
         
         try:
-            export_triangulation_data(self.triangulation_manager, self.original, output_path)
+            export_triangulation_data(manager, self.original, output_path)
         except Exception as e:
             print(f"\n❌ Erro ao exportar: {e}")
             import traceback
@@ -836,20 +1044,18 @@ class ImageMaskTool:
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Uso: python image_mask_tool.py <caminho_da_imagem>")
-        print("\nExemplo:")
-        print("  python image_mask_tool.py imagem.jpg")
-        sys.exit(1)
-    
-    image_path = sys.argv[1]
+    parser = argparse.ArgumentParser(description="Crie máscaras e transforme uma imagem em Low Poly Art.")
+    parser.add_argument("image_path", metavar="imagem", help="caminho da imagem")
+    parser.add_argument("--autosave", action="store_true", help="salva e recupera máscaras automaticamente")
+    args = parser.parse_args()
+    image_path = args.image_path
     
     if not Path(image_path).exists():
         print(f"Erro: Arquivo não encontrado: {image_path}")
         sys.exit(1)
     
     try:
-        tool = ImageMaskTool(image_path)
+        tool = ImageMaskTool(image_path, autosave=args.autosave)
         tool.run()
     except Exception as e:
         print(f"Erro: {e}")

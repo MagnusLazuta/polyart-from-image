@@ -30,6 +30,8 @@ Exemplo:
 python image_mask_tool.py ../planta.jpg
 ```
 
+Use `python image_mask_tool.py --autosave ../planta.jpg` para salvar alterações nas máscaras finalizadas (incluindo desfazer e limpar) em `planta.jpg.mascaras.npz`, ao lado da imagem. Use o mesmo comando para continuar a edição com as máscaras salvas.
+
 ---
 
 ## Controles
@@ -40,6 +42,7 @@ python image_mask_tool.py ../planta.jpg
 | **[e]** | Entrar no Modo EDIÇÃO (criar máscaras) |
 | **[q]** | Voltar para Modo VISUALIZAÇÃO |
 | **[t]** | Entrar no Modo TRIANGULAÇÃO |
+| **[m]** | Entrar no Modo FRAMES |
 
 ### Modo EDIÇÃO
 | Tecla | Função |
@@ -47,6 +50,9 @@ python image_mask_tool.py ../planta.jpg
 | **[p]** | Adicionar ponto na posição do cursor |
 | **[z] / [Backspace]** | Remover último ponto |
 | **[f] / [ENTER]** | Finalizar polígono (mínimo 3 pontos) |
+| **[h] / [v]** | Mostrar/ocultar os vértices das máscaras finalizadas |
+
+O ponteiro mantém o tamanho na tela ao ampliar a imagem. Com os vértices visíveis, **[p]** reutiliza o vértice próximo destacado em amarelo.
 
 ### Modo TRIANGULAÇÃO
 | Tecla | Função |
@@ -63,6 +69,7 @@ python image_mask_tool.py ../planta.jpg
 | **[u]** | Desfazer (remove última máscara) |
 | **[c]** | Limpar (remove todas as máscaras) |
 | **[r]** | Resetar (limpa pontos atuais) |
+| **[i]** | Salvar a imagem Low Poly final em PNG (fora do modo Frames) |
 | **[ESC]** | Sair |
 
 ---
@@ -89,11 +96,21 @@ python image_mask_tool.py ../planta.jpg
    - **[+/-]** para ajustar transparência
    - **[h]** para mostrar/ocultar vértices
 
-### 3. Exportar para OpenGL
+### 3. Acompanhar a construção por frames
+
+Pressione **[m]** após criar as máscaras. O quadro 0 mostra a imagem original; a cada passo, a próxima máscara é renderizada em Low Poly sobre o resultado anterior. Use **[j]** e **[l]** para navegar quadro a quadro ou **Espaço** para reproduzir e pausar. A reprodução avança um quadro por segundo. Pressione **[b]** para voltar ao modo anterior.
+
+Pressione **[i]** para exportar sem textos ou guias. Pressione **Enter** no terminal para salvar o quadro atual em PNG com o nome padrão, por exemplo, `<nome>_frame_001.png`, ou digite um caminho com extensão `.mp4` para salvar a sequência completa em vídeo. O vídeo começa na imagem original e exibe cada etapa por um segundo.
+
+### 4. Salvar a imagem Low Poly final
+
+Fora do modo Frames, pressione **[i]** após criar as máscaras. Digite o caminho do PNG no terminal ou pressione **Enter** para salvar como `<nome>_polyart.png` ao lado da imagem original. O PNG usa triângulos preenchidos sem guias de edição e preserva as áreas sem triângulos.
+
+### 5. Exportar para OpenGL
 
 1. No modo TRIANGULAÇÃO, pressione **[s]**
 2. Digite o caminho de destino (ex: `./output`)
-3. Quatro arquivos são gerados (veja seção abaixo)
+3. Três arquivos são gerados (veja seção abaixo)
 
 ---
 

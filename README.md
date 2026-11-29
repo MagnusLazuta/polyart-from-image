@@ -19,6 +19,7 @@ O fluxo é simples: você abre uma imagem, delimita regiões com máscaras clica
 - [Uso](#-uso)
 - [Controles](#controles)
 - [Arquivos de saída](#-arquivos-de-saída)
+- [Compartilhando no WhatsApp](#-compartilhando-no-whatsapp)
 - [Usando a saída em OpenGL](#-usando-a-saída-em-opengl)
 - [Documentação](#-documentação)
 
@@ -32,7 +33,10 @@ Imagem (PNG/JPG)
 [image_mask_tool.py]  Interface interativa
    ├─ Usuário cria múltiplas máscaras por clique de pontos
    ├─ Pontos de máscaras vizinhas são fundidos (KD-Tree, < 5 px)
-   └─ Cada máscara é triangulada com Delaunay e filtrada por centróide
+   ├─ Cada máscara é triangulada com Delaunay e filtrada por centróide
+   ├─ --autosave grava/reabre as máscaras ao lado da imagem (.npz)
+   ├─ Modo Frames: cada etapa vira um quadro → PNG do quadro ou MP4 da sequência
+   └─ [i] salva a imagem Low Poly final em PNG
    ↓
 [export_geometry.py]  Exportação para OpenGL
    ├─ Duplica os vértices (3 por triângulo) → cor uniforme por triângulo
@@ -69,7 +73,7 @@ polyart-from-image/
 ├── programa_opengl_rondando_com_imagem.png
 │
 └── extraction_vertex_image/
-    ├── image_mask_tool.py           # Interface interativa (máscaras + triangulação)
+    ├── image_mask_tool.py           # Interface interativa (máscaras, frames, triangulação)
     ├── export_geometry.py           # Exportador para formato OpenGL
     ├── requirements.txt             # Dependências Python
     ├── output/                      # Exemplo de saída gerada
@@ -101,6 +105,10 @@ Dependências Python:
 | `scipy` | >= 1.7.0 |
 | `shapely` | >= 1.8.0 |
 
+Opcional:
+
+- **FFmpeg** — para converter vídeos já gerados para WhatsApp/Stories (ver [Compartilhando no WhatsApp](#-compartilhando-no-whatsapp))
+
 ---
 
 ## ⚙️ Instalação
@@ -124,6 +132,14 @@ Exemplo:
 python image_mask_tool.py ../planta.jpg
 ```
 
+Para salvar as máscaras automaticamente e retomar a edição depois, use:
+
+```bash
+python image_mask_tool.py --autosave ../planta.jpg
+```
+
+Ao criar, desfazer ou limpar máscaras, a ferramenta atualiza `planta.jpg.mascaras.npz` ao lado da imagem. Abra a mesma imagem com `--autosave` para recuperar as máscaras e seus vértices.
+
 ### Fluxo de trabalho
 
 **1. Criar máscaras**
@@ -136,10 +152,14 @@ python image_mask_tool.py ../planta.jpg
 1. Pressione **`t`** para entrar no modo **TRIANGULAÇÃO**.
 2. As máscaras são trianguladas automaticamente (Delaunay + filtragem).
 
-**3. Exportar**
-1. No modo de triangulação, pressione **`s`**.
-2. Informe o diretório de destino (ex.: `./output`).
-3. Três arquivos serão gerados.
+**3. Acompanhar a construção por frames**
+- Pressione **`m`** após criar as máscaras. O frame 0 mostra a foto original; cada frame seguinte incorpora mais uma máscara em Low Poly, na ordem de criação.
+- Use **`j`** e **`l`** para voltar e avançar, **Espaço** para reproduzir ou pausar (um frame por segundo) e **`b`** para voltar ao modo anterior.
+- Pressione **`i`** no modo Frames para exportar sem textos ou guias. Pressione **Enter** para salvar o quadro atual em PNG ao lado da imagem original (ex.: `planta_frame_001.png`) ou digite um caminho com extensão `.mp4` para salvar a sequência completa em vídeo, com um segundo por quadro.
+
+**4. Exportar a imagem final ou a geometria**
+- **Imagem Low Poly:** fora do modo Frames, pressione **`i`** e informe o caminho do PNG. Pressione **Enter** para salvar como `planta_polyart.png` ao lado da imagem original. O PNG mantém a resolução original e os pixels nas áreas sem triângulos.
+- **Geometria OpenGL:** no modo de triangulação, pressione **`s`** e informe o diretório de destino (ex.: `./output`).
 
 | ![Triangulação](programa_python_com_triangulacao.png) |
 |:---:|
@@ -161,6 +181,7 @@ python image_mask_tool.py ../planta.jpg
 | **`q`** | Voltar para o modo VISUALIZAÇÃO |
 | **`t`** | Entrar no modo TRIANGULAÇÃO |
 | **`b`** | Voltar do modo triangulação para visualização |
+| **`m`** | Entrar no modo Frames |
 
 ### Modo EDIÇÃO
 
@@ -169,7 +190,9 @@ python image_mask_tool.py ../planta.jpg
 | **`p`** | Adicionar ponto na posição do cursor |
 | **`z` / `Backspace`** | Remover último ponto |
 | **`f` / `ENTER`** | Finalizar o polígono (mínimo 3 pontos) |
-| **`v`** | Mostrar/ocultar os pontos das máscaras |
+| **`h`** / **`v`** | Mostrar/ocultar os vértices das máscaras finalizadas |
+
+O ponteiro mantém o tamanho na tela ao ampliar a imagem. Quando os vértices estão visíveis, o vértice próximo que será reutilizado por **`p`** fica marcado em amarelo.
 
 ### Modo TRIANGULAÇÃO
 
@@ -180,6 +203,15 @@ python image_mask_tool.py ../planta.jpg
 | **`h`** | Mostrar/ocultar vértices |
 | **`s`** | Exportar para OpenGL |
 
+### Modo Frames
+
+| Tecla | Função |
+|-------|--------|
+| **`j`** / **`l`** | Quadro anterior / próximo |
+| **Espaço** | Reproduzir / pausar |
+| **`i`** | Salvar o quadro atual em PNG ou a sequência completa em MP4 |
+| **`b`** | Voltar ao modo anterior |
+
 ### Controles gerais
 
 | Tecla | Função |
@@ -188,6 +220,7 @@ python image_mask_tool.py ../planta.jpg
 | **`c`** | Limpar (remove todas as máscaras) |
 | **`r`** | Resetar (limpa os pontos atuais) |
 | **`s`** | Salvar as máscaras em PNG (fora do modo triangulação) |
+| **`i`** | Salvar a imagem Low Poly final em PNG (fora do modo Frames) |
 | **`ESC`** | Sair |
 
 ---
@@ -248,6 +281,36 @@ Para `N` triângulos:
 | `vertices.txt` | `3N` |
 | `triangles.txt` | `N` |
 | `colors.txt` | `3N` |
+
+---
+
+## 📤 Compartilhando no WhatsApp
+
+O MP4 gerado pelo modo Frames (`i` com caminho `.mp4`) já pode ser enviado direto. Para encolher ou acelerar um vídeo existente, use FFmpeg (instale com `sudo apt install ffmpeg` ou `brew install ffmpeg`):
+
+```bash
+# Versão leve para enviar como vídeo no WhatsApp (H.264 baseline)
+ffmpeg -i lotus.mp4 -map 0:v:0 -c:v libx264 -profile:v baseline -level:v 3.1 \
+  -pix_fmt yuv420p -crf 22 -movflags +faststart -an lotus_whatsapp.mp4
+
+# Versão acelerada para caber num Story/Status de 15 s
+ffmpeg -i lotus.mp4 -vf 'setpts=PTS*15/32,fps=24' -t 15 \
+  -c:v libx264 -profile:v baseline -level:v 3.1 -pix_fmt yuv420p \
+  -crf 22 -movflags +faststart -an lotus_story_15s.mp4
+
+# Prévia em GIF animado (6 s, em loop)
+ffmpeg -i lotus.mp4 -filter_complex \
+  'setpts=PTS*3/16,fps=10,scale=480:-2:flags=lanczos,split[a][b];[b]palettegen[p];[a][p]paletteuse' \
+  -an -loop 0 lotus_whatsapp.gif
+```
+
+| Arquivo | Formato | Duração |
+|---|---|---|
+| `lotus_whatsapp.mp4` | MP4 H.264 | 32 s (original, mais leve) |
+| `lotus_story_15s.mp4` | MP4 H.264 | 15 s (acelerado p/ Story) |
+| `lotus_whatsapp.gif` | GIF | 6 s (prévia em loop) |
+
+Ajuste `setpts` e `-t` para outras velocidades: `PTS*15/32` comprime 32 s em 15 s; para dobrar a velocidade use `PTS*1/2` e `-t 16`.
 
 ---
 

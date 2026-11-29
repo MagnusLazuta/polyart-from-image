@@ -1,0 +1,10 @@
+[project]
+name = "polyart-from-image"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=1.19.0",
+    "opencv-python>=4.5.0",
+    "scipy>=1.7.0",
+    "shapely>=1.8.0",
+]
